@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { simpleGit } from "simple-git";
 
 export interface Book {
     id: string;
@@ -18,6 +19,30 @@ export const BOOKS_DIR = path.join(process.cwd(), "books");
 export const STATIC_BOOKS_DIR = path.join(process.cwd(), "static", "books");
 
 const BOOK_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+// Last commit date per book, keyed by the mtime of .git/index (rewritten on
+// every pull/checkout) so git is only spawned after the repo changes
+const lastUpdatedCache = new Map<string, { key: number; date: Date }>();
+
+/**
+ * Get when a book was last updated: its latest commit date, falling back to
+ * the directory mtime. The directory mtime alone doesn't change when a pull
+ * only modifies files inside subdirectories.
+ */
+async function getLastUpdated(bookPath: string, dirMtime: Date): Promise<Date> {
+    try {
+        const key = (await fs.stat(path.join(bookPath, ".git", "index"))).mtimeMs;
+        const cached = lastUpdatedCache.get(bookPath);
+        if (cached?.key === key) return cached.date;
+
+        const committed = (await simpleGit(bookPath).raw(["log", "-1", "--format=%cI"])).trim();
+        const date = committed ? new Date(committed) : dirMtime;
+        lastUpdatedCache.set(bookPath, { key, date });
+        return date;
+    } catch {
+        return dirMtime;
+    }
+}
 
 /**
  * Check that a book ID is a plain directory name (no separators, no "..")
@@ -204,7 +229,7 @@ export async function getBooks(): Promise<Book[]> {
                     books.push({
                         id: entry.name,
                         name: bookTitle,
-                        lastUpdated: stats.mtime,
+                        lastUpdated: await getLastUpdated(bookPath, stats.mtime),
                         hasPdf,
                         hasCover: (await getBookCover(entry.name)) !== null,
                         ...(await getBookFlags(entry.name)),
@@ -247,7 +272,7 @@ export async function getBookMetadata(bookId: string): Promise<Book | null> {
         return {
             id: bookId,
             name: bookTitle,
-            lastUpdated: stats.mtime,
+            lastUpdated: await getLastUpdated(bookPath, stats.mtime),
             ...(await getBookFlags(bookId)),
         };
     } catch {
