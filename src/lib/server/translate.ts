@@ -429,6 +429,12 @@ async function getGitFileHashes(bookId: string): Promise<Map<string, string>> {
 	return hashes;
 }
 
+/** Git blob hash of the book's SUMMARY.md, which lives under book.json's `root`. */
+async function getSummaryHash(bookId: string, gitHashes: Map<string, string>): Promise<string | undefined> {
+	const bookRootRelative = path.relative(path.join(BOOKS_DIR, bookId), await getBookRoot(bookId));
+	return gitHashes.get(bookRootRelative ? path.join(bookRootRelative, 'SUMMARY.md') : 'SUMMARY.md');
+}
+
 /**
  * Check if a page needs re-translation by comparing git hashes.
  * Returns true if translation is needed (file changed or no cache).
@@ -552,7 +558,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 
 		// 1. Navigation titles — always re-translate (SUMMARY.md may have changed)
 		const navCachePath = path.join(CACHE_DIR, bookId, targetLocale, '_nav.json');
-		const summaryHash = gitHashes.get('SUMMARY.md');
+		const summaryHash = await getSummaryHash(bookId, gitHashes);
 		// A matching hash alone is not enough: the cache file may have been deleted
 		if (!await pageNeedsTranslation(bookId, targetLocale, '_nav.json', summaryHash)) {
 			await log('Navigation titles: unchanged, skipping');
@@ -566,6 +572,9 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 			}
 			collectTitles(navigation);
 
+			// A navigation with no titles (e.g. only the introduction) is cached as is,
+			// otherwise it would look missing on every check
+			let translatedNav = navigation;
 			if (titles.length > 0) {
 				await log(`Translating ${titles.length} navigation titles...`);
 				const translatedTitles = await translateBatch(titles, bookLang, targetLocale, glossaryText, signal);
@@ -581,12 +590,12 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 						return newItem;
 					});
 				}
-				const translatedNav = applyTitles(navigation);
-				await fs.mkdir(path.dirname(navCachePath), { recursive: true });
-				await fs.writeFile(navCachePath, JSON.stringify(translatedNav), 'utf-8');
-				if (summaryHash) await saveHash(bookId, targetLocale, '_nav.json', summaryHash);
-				await log('Navigation titles: done');
+				translatedNav = applyTitles(navigation);
 			}
+			await fs.mkdir(path.dirname(navCachePath), { recursive: true });
+			await fs.writeFile(navCachePath, JSON.stringify(translatedNav), 'utf-8');
+			if (summaryHash) await saveHash(bookId, targetLocale, '_nav.json', summaryHash);
+			await log('Navigation titles: done');
 		}
 
 		// 2. Book title — re-translate if book.json changed
@@ -707,7 +716,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): Promise<boolean> {
 	const gitHashes = await getGitFileHashes(bookId);
 
-	if (await pageNeedsTranslation(bookId, targetLocale, '_nav.json', gitHashes.get('SUMMARY.md'))) return true;
+	if (await pageNeedsTranslation(bookId, targetLocale, '_nav.json', await getSummaryHash(bookId, gitHashes))) return true;
 
 	try {
 		const bookJson = JSON.parse(await fs.readFile(path.join(BOOKS_DIR, bookId, 'book.json'), 'utf-8'));
