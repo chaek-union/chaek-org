@@ -49,14 +49,21 @@
 		stickToBottom = true;
 
 		try {
-			const response = await fetch('/api/chat', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					bookId,
-					messages: newMessages
-				})
-			});
+			const ask = () =>
+				fetch('/api/chat', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						bookId,
+						messages: newMessages
+					})
+				});
+			let response = await ask();
+			// No token yet, or it expired while the tab sat open: get one and retry once
+			if (response.status === 401) {
+				const token = await fetch('/api/chat/token', { cache: 'no-store' });
+				if (token.ok) response = await ask();
+			}
 
 			if (!response.ok) {
 				throw new Error(response.status === 429 ? 'rate-limited' : 'Failed to send message');

@@ -4,6 +4,7 @@ import { callLLMStream, type LLMMessage } from '$lib/server/llm';
 import { retrieveContext } from '$lib/server/retrieval';
 import { bookExists } from '$lib/server/books';
 import { getBookAccess } from '$lib/server/book-access';
+import { hasValidChatToken, issueChatToken, acquireChatSlot, clientIp } from '$lib/server/chat-guard';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
 
@@ -28,7 +29,12 @@ function jsonError(message: string, status: number) {
 	});
 }
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request, locals, cookies, getClientAddress }) => {
+	// Only pages of this site hold a token; the widget renews it on 401
+	if (!hasValidChatToken(cookies)) return jsonError('token', 401);
+
+	let release: (() => void) | null = null;
+	let streaming = false;
 	try {
 		const body = await request.json();
 		const bookId = body?.bookId;
@@ -52,6 +58,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		if (history.length === 0 || history[history.length - 1].role !== 'user') {
 			return jsonError('Invalid messages', 400);
 		}
+
+		release = acquireChatSlot(clientIp(request, getClientAddress()));
+		if (!release) return jsonError('rate-limited', 429);
+		// Each accepted question extends the token, so an active reader never sees it expire
+		issueChatToken(cookies);
 
 		const bookRoot = await getBookRoot(bookId);
 		const question = history[history.length - 1]?.content ?? '';
@@ -108,6 +119,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					const msg = err instanceof Error ? err.message : String(err);
 					send(`\n\n[error: ${msg}]`);
 				} finally {
+					release?.();
 					if (!closed) {
 						try {
 							controller.enqueue(encoder.encode('data: [DONE]\n\n'));
@@ -120,6 +132,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 		});
 
+		streaming = true;
 		return new Response(stream, {
 			headers: {
 				'Content-Type': 'text/event-stream',
@@ -135,6 +148,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		return message === 'rate-limited'
 			? jsonError('rate-limited', 429)
 			: jsonError('Internal server error', 500);
+	} finally {
+		// Once streaming, the stream itself releases the slot when the answer ends
+		if (!streaming) release?.();
 	}
 };
 
