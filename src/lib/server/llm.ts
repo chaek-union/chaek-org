@@ -18,6 +18,11 @@ export interface LLMOptions {
 	thinking?: 'off' | 'low' | 'xhigh';
 	/** GBNF grammar constraining the output (llama-server extension). */
 	grammar?: string;
+	/**
+	 * Background work such as pre-translation: waits while any interactive
+	 * request (e.g. Chaek AI chat) is in flight so it never delays users.
+	 */
+	background?: boolean;
 }
 
 export interface LLMStreamChunk {
@@ -112,24 +117,75 @@ export async function isLLMAvailable(): Promise<boolean> {
 	}
 }
 
+// ── Priority: interactive requests (Chaek AI) before background work ───────
+
+/** Start times of interactive requests in flight, keyed by a counter. */
+const interactiveRequests = new Map<number, number>();
+let nextInteractiveId = 0;
+const BACKGROUND_POLL_MS = 500;
+// A stream its caller never finished reading would otherwise block background
+// work forever; requests time out after LLM_TIMEOUT_MS anyway.
+const INTERACTIVE_STALE_MS = LLM_TIMEOUT_MS * 2;
+
+function beginInteractive(): () => void {
+	const id = nextInteractiveId++;
+	interactiveRequests.set(id, Date.now());
+	return () => { interactiveRequests.delete(id); };
+}
+
+/** Wait until no interactive request is in flight, so it gets the GPU to itself. */
+async function waitForInteractiveIdle(signal?: AbortSignal): Promise<void> {
+	for (;;) {
+		const now = Date.now();
+		for (const [id, startedAt] of interactiveRequests) {
+			if (now - startedAt > INTERACTIVE_STALE_MS) interactiveRequests.delete(id);
+		}
+		if (interactiveRequests.size === 0) return;
+		signal?.throwIfAborted();
+		await new Promise(resolve => setTimeout(resolve, BACKGROUND_POLL_MS));
+	}
+}
+
 export async function callLLM(
 	messages: LLMMessage[],
 	options: LLMOptions = {}
 ): Promise<string> {
-	const response = await chatRequest(messages, options, false);
-	const data = await response.json();
-	const content = data?.choices?.[0]?.message?.content;
-	if (typeof content !== 'string') throw new Error('Invalid response from LLM');
-	return content.trim();
+	let end = () => {};
+	if (options.background) await waitForInteractiveIdle(options.signal);
+	else end = beginInteractive();
+	try {
+		const response = await chatRequest(messages, options, false);
+		const data = await response.json();
+		const content = data?.choices?.[0]?.message?.content;
+		if (typeof content !== 'string') throw new Error('Invalid response from LLM');
+		return content.trim();
+	} finally {
+		end();
+	}
 }
 
 export async function callLLMStream(
 	messages: LLMMessage[],
 	options: LLMOptions = {}
 ): Promise<AsyncIterable<LLMStreamChunk>> {
-	const response = await chatRequest(messages, options, true);
-	if (!response.body) throw new Error('No response body from LLM');
-	return parseSSEStream(response.body);
+	let end = () => {};
+	if (options.background) await waitForInteractiveIdle(options.signal);
+	else end = beginInteractive();
+	try {
+		const response = await chatRequest(messages, options, true);
+		if (!response.body) throw new Error('No response body from LLM');
+		const body = response.body;
+		return (async function* () {
+			try {
+				yield* parseSSEStream(body);
+			} finally {
+				end();
+			}
+		})();
+	} catch (err) {
+		end();
+		throw err;
+	}
 }
 
 async function* parseSSEStream(

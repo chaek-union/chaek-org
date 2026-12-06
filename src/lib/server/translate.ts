@@ -201,7 +201,7 @@ async function translateSingle(text: string, sourceLang: string, targetLang: str
 	];
 	// Reasoning eats the token budget and leaves the answer empty; translation
 	// quality comes from the prompt and the validation loop instead.
-	const options = { temperature: 0.1, maxTokens: 8192, thinking: 'off' as const, signal };
+	const options = { temperature: 0.1, maxTokens: 8192, thinking: 'off' as const, signal, background: true };
 
 	if (!isMarkdown) return callLLM(messages, options);
 
