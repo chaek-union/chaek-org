@@ -102,6 +102,16 @@ async function chatRequest(
 	return response;
 }
 
+/** True if the LLM server answers its model list within a few seconds. */
+export async function isLLMAvailable(): Promise<boolean> {
+	try {
+		const response = await fetch(`${LLM_BASE_URL}/v1/models`, { signal: AbortSignal.timeout(5_000) });
+		return response.ok;
+	} catch {
+		return false;
+	}
+}
+
 export async function callLLM(
 	messages: LLMMessage[],
 	options: LLMOptions = {}

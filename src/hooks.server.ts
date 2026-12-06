@@ -6,14 +6,23 @@ import { env } from '$env/dynamic/private';
 import { Octokit } from '@octokit/rest';
 import { upsertUser, getUserByGithubId } from '$lib/server/db/users';
 import { initDatabase } from '$lib/server/db';
+import { resumeIncompleteTranslations } from '$lib/server/translate';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Initialize database on server start
-initDatabase().catch(console.error);
+// Initialize database on server start, then finish translations that a
+// restart or LLM outage interrupted, and keep checking hourly
+const RESUME_DELAY_MS = 60_000;
+const RESUME_INTERVAL_MS = 60 * 60_000;
+initDatabase()
+	.then(() => {
+		setTimeout(() => resumeIncompleteTranslations().catch(console.error), RESUME_DELAY_MS);
+		setInterval(() => resumeIncompleteTranslations().catch(console.error), RESUME_INTERVAL_MS);
+	})
+	.catch(console.error);
 
 const GITHUB_ID = env.GITHUB_ID || '';
 const GITHUB_SECRET = env.GITHUB_SECRET || '';

@@ -1,13 +1,14 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { createHash } from 'crypto';
 import { simpleGit } from 'simple-git';
 import { getBookRoot, parseSummary, getFilePaths } from './summary-parser';
 import { processMarkdown } from './markdown-processor';
 import { createTranslationLog, updateTranslationLog } from './db/translation-logs';
 import { translationEvents } from './translation-events';
-import { BOOKS_DIR } from './books';
+import { BOOKS_DIR, isValidBookId } from './books';
 import { loadBookGlossary, buildGlossaryPrompt, invalidateGlossaryCache } from './glossary';
-import { callLLM } from './llm';
+import { callLLM, isLLMAvailable } from './llm';
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'book-translations');
 
@@ -279,34 +280,99 @@ function protectMarkdown(markdown: string): { text: string; restore: (translated
 	return { text: result, restore };
 }
 
-function chunkMarkdown(text: string, maxChunk: number): string[] {
-	const paragraphs = text.split(/\n\n/);
-	const chunks: string[] = [];
-	let current = '';
+/** Group consecutive paragraphs (given by index) into chunks of at most maxChunk characters. */
+function chunkParagraphs(paragraphs: string[], indices: number[], maxChunk: number): number[][] {
+	const chunks: number[][] = [];
+	let current: number[] = [];
+	let length = 0;
 
-	for (const para of paragraphs) {
-		if (current.length + para.length + 2 > maxChunk && current.length > 0) {
+	for (const i of indices) {
+		const paraLength = paragraphs[i].length;
+		if (current.length > 0 && length + paraLength + 2 > maxChunk) {
 			chunks.push(current);
-			current = para;
-		} else {
-			current = current ? current + '\n\n' + para : para;
+			current = [];
+			length = 0;
 		}
+		current.push(i);
+		length += paraLength + (current.length > 1 ? 2 : 0);
 	}
-	if (current) chunks.push(current);
+	if (current.length > 0) chunks.push(current);
 	return chunks;
 }
 
-async function translateMarkdownContent(markdown: string, sourceLang: string, targetLang: string, glossaryText = '', signal?: AbortSignal): Promise<string> {
-	const { text: protectedText, restore } = protectMarkdown(markdown);
-	const chunks = chunkMarkdown(protectedText, 1500);
+/**
+ * Paragraph-level translation memory for one page: hash of a source paragraph
+ * (as written, placeholders restored) → its translation. When a page changes,
+ * only paragraphs without an entry go to the LLM.
+ */
+type ParagraphCache = Record<string, string>;
 
-	const translatedChunks: string[] = [];
-	for (const chunk of chunks) {
-		const translated = await translateSingle(chunk, sourceLang, targetLang, true, glossaryText, signal);
-		translatedChunks.push(translated);
+function paragraphKey(source: string, glossaryText: string): string {
+	// The glossary steers wording, so a glossary change invalidates every entry
+	return createHash('sha256').update(glossaryText).update('\0').update(source).digest('hex').slice(0, 32);
+}
+
+const NO_PROSE_RE = /^\s*(<x id="\d+"\/>\s*)*$/;
+
+async function translateMarkdownContent(
+	markdown: string,
+	sourceLang: string,
+	targetLang: string,
+	glossaryText = '',
+	signal?: AbortSignal,
+	previous: ParagraphCache = {}
+): Promise<{ markdown: string; paragraphs: ParagraphCache; reused: number; translated: number }> {
+	const { text: protectedText, restore } = protectMarkdown(markdown);
+	// Placeholders are single-line, so splitting on blank lines never cuts a code block
+	const paragraphs = protectedText.split(/\n\n/);
+	const output: (string | null)[] = new Array(paragraphs.length).fill(null);
+	const next: ParagraphCache = {};
+	const keys = paragraphs.map(p => paragraphKey(restore(p), glossaryText));
+	const pending: number[] = [];
+	let reused = 0;
+
+	paragraphs.forEach((para, i) => {
+		if (NO_PROSE_RE.test(para)) {
+			// Only code, images or URLs: nothing to translate
+			output[i] = restore(para);
+		} else if (Object.prototype.hasOwnProperty.call(previous, keys[i])) {
+			output[i] = next[keys[i]] = previous[keys[i]];
+			reused++;
+		} else {
+			pending.push(i);
+		}
+	});
+
+	// Translate the remaining paragraphs, keeping runs of neighbours together for context
+	const runs: number[][] = [];
+	for (const i of pending) {
+		const run = runs[runs.length - 1];
+		if (run && run[run.length - 1] === i - 1) run.push(i);
+		else runs.push([i]);
+	}
+	for (const run of runs) {
+		for (const chunk of chunkParagraphs(paragraphs, run, 1500)) {
+			const source = chunk.map(i => paragraphs[i]).join('\n\n');
+			const translated = await translateSingle(source, sourceLang, targetLang, true, glossaryText, signal);
+			const outParas = translated.split(/\n\n/);
+			const aligned = outParas.length === chunk.length && chunk.every((i, k) =>
+				(paragraphs[i].match(PLACEHOLDER_RE) || []).join() === (outParas[k].match(PLACEHOLDER_RE) || []).join()
+			);
+			if (aligned) {
+				chunk.forEach((i, k) => { output[i] = next[keys[i]] = restore(outParas[k]); });
+			} else {
+				// Paragraph boundaries moved; keep the chunk whole and don't remember it
+				output[chunk[0]] = restore(translated);
+			}
+		}
 	}
 
-	return restore(translatedChunks.join('\n\n'));
+	return {
+		markdown: output.filter((p): p is string => p !== null).join('\n\n'),
+		paragraphs: next,
+		reused,
+		translated: pending.length
+	};
 }
 
 // ── Cache helpers ──────────────────────────────────────────────────────────
@@ -487,8 +553,8 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 		// 1. Navigation titles — always re-translate (SUMMARY.md may have changed)
 		const navCachePath = path.join(CACHE_DIR, bookId, targetLocale, '_nav.json');
 		const summaryHash = gitHashes.get('SUMMARY.md');
-		const navStoredHash = await getStoredHash(bookId, targetLocale, '_nav.json');
-		if (navStoredHash && navStoredHash === summaryHash) {
+		// A matching hash alone is not enough: the cache file may have been deleted
+		if (!await pageNeedsTranslation(bookId, targetLocale, '_nav.json', summaryHash)) {
 			await log('Navigation titles: unchanged, skipping');
 		} else {
 			const titles: string[] = [];
@@ -526,8 +592,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 		// 2. Book title — re-translate if book.json changed
 		const titleCachePath = path.join(CACHE_DIR, bookId, targetLocale, '_title.txt');
 		const bookJsonHash = gitHashes.get('book.json');
-		const titleStoredHash = await getStoredHash(bookId, targetLocale, '_title.txt');
-		if (titleStoredHash && titleStoredHash === bookJsonHash) {
+		if (!await pageNeedsTranslation(bookId, targetLocale, '_title.txt', bookJsonHash)) {
 			await log('Book title: unchanged, skipping');
 		} else {
 			try {
@@ -573,15 +638,23 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 					const fullPath = path.join(bookRoot, filePath);
 					let markdown = await fs.readFile(fullPath, 'utf-8');
 					markdown = await processMarkdown(bookId, markdown, { bookRoot });
-					const translated = await translateMarkdownContent(markdown, bookLang, targetLocale, glossaryText, signal);
-
 					const cachePath = getTranslationCachePath(bookId, targetLocale, filePath);
+					const paragraphCachePath = cachePath + '.paragraphs.json';
+					let previous: ParagraphCache = {};
+					try {
+						previous = JSON.parse(await fs.readFile(paragraphCachePath, 'utf-8'));
+					} catch { /* first translation of this page */ }
+
+					const result = await translateMarkdownContent(markdown, bookLang, targetLocale, glossaryText, signal, previous);
+
 					await fs.mkdir(path.dirname(cachePath), { recursive: true });
-					await fs.writeFile(cachePath, translated, 'utf-8');
+					await fs.writeFile(cachePath, result.markdown, 'utf-8');
+					await fs.writeFile(paragraphCachePath, JSON.stringify(result.paragraphs), 'utf-8');
 					if (currentHash) await saveHash(bookId, targetLocale, filePath, currentHash);
 
 					completedCount++;
-					await log(`[${completedCount + skippedCount}/${filePaths.length}] ${filePath}`);
+					const detail = result.reused > 0 ? ` (${result.translated} paragraphs translated, ${result.reused} reused)` : '';
+					await log(`[${completedCount + skippedCount}/${filePaths.length}] ${filePath}${detail}`);
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : String(err);
 					await logErr(`Attempt ${attempt}/${MAX_RETRIES} failed: ${filePath} — ${msg}`);
@@ -625,6 +698,77 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 	}
 }
 
+// ── Resuming interrupted translations ──────────────────────────────────────
+
+/**
+ * True if any part of the book's translation (navigation, title or a page) is
+ * missing or stale. Uses the same checks as preTranslateBook, without the LLM.
+ */
+async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): Promise<boolean> {
+	const gitHashes = await getGitFileHashes(bookId);
+
+	if (await pageNeedsTranslation(bookId, targetLocale, '_nav.json', gitHashes.get('SUMMARY.md'))) return true;
+
+	try {
+		const bookJson = JSON.parse(await fs.readFile(path.join(BOOKS_DIR, bookId, 'book.json'), 'utf-8'));
+		if (bookJson.title && await pageNeedsTranslation(bookId, targetLocale, '_title.txt', gitHashes.get('book.json'))) {
+			return true;
+		}
+	} catch { /* no book.json or no title */ }
+
+	const bookRoot = await getBookRoot(bookId);
+	const bookRootRelative = path.relative(path.join(BOOKS_DIR, bookId), bookRoot);
+	for (const filePath of getFilePaths(await parseSummary(bookId))) {
+		const gitPath = bookRootRelative ? path.join(bookRootRelative, filePath) : filePath;
+		const currentHash = gitHashes.get(gitPath) || gitHashes.get(filePath);
+		if (await pageNeedsTranslation(bookId, targetLocale, filePath, currentHash)) return true;
+	}
+	return false;
+}
+
+let resumeRunning = false;
+
+/**
+ * Finish translations that were interrupted (server restart, LLM outage) or
+ * never ran. Books are handled one at a time so the single-slot LLM is not
+ * flooded; complete books are skipped without creating a translation log.
+ */
+export async function resumeIncompleteTranslations(): Promise<void> {
+	if (resumeRunning) return;
+	resumeRunning = true;
+	try {
+		let bookIds: string[];
+		try {
+			bookIds = (await fs.readdir(BOOKS_DIR, { withFileTypes: true }))
+				.filter(entry => entry.isDirectory() && isValidBookId(entry.name))
+				.map(entry => entry.name);
+		} catch {
+			return;
+		}
+
+		for (const bookId of bookIds) {
+			// A translation already running for this book (e.g. from a webhook) wins
+			if ([...activeTranslations.keys()].some(k => k.startsWith(`${bookId}:`))) continue;
+			try {
+				const bookLang = await detectBookLanguage(bookId);
+				const targetLocale = bookLang === 'ko' ? 'en' : 'ko';
+				if (!await bookNeedsTranslation(bookId, targetLocale)) continue;
+				if (!await isLLMAvailable()) {
+					console.log('[translate] LLM unavailable, postponing resume of incomplete translations');
+					return;
+				}
+				console.log(`[translate] Resuming incomplete translation: ${bookId} → ${targetLocale}`);
+				await preTranslateBook(bookId, targetLocale);
+			} catch (err) {
+				// Books without SUMMARY.md and failed runs end up here; the next pass retries
+				console.error(`[translate] Resume failed for ${bookId}:`, err instanceof Error ? err.message : err);
+			}
+		}
+	} finally {
+		resumeRunning = false;
+	}
+}
+
 /**
  * Cancel all active translations for a book.
  */
@@ -647,11 +791,13 @@ export async function invalidateBookTranslations(bookId: string): Promise<void> 
 
 	// Delete stale navigation and title caches so fresh (untranslated) data
 	// is served until re-translation completes.
+	// Their hash files go too, or the next run would see a matching hash and skip them.
 	for (const lang of ['ko', 'en']) {
-		const navPath = path.join(CACHE_DIR, bookId, lang, '_nav.json');
-		const titlePath = path.join(CACHE_DIR, bookId, lang, '_title.txt');
-		await fs.unlink(navPath).catch(() => {});
-		await fs.unlink(titlePath).catch(() => {});
+		for (const name of ['_nav.json', '_title.txt']) {
+			const cachePath = path.join(CACHE_DIR, bookId, lang, name);
+			await fs.unlink(cachePath).catch(() => {});
+			await fs.unlink(cachePath + '.hash').catch(() => {});
+		}
 	}
 
 	// Re-translate in background sequentially — unchanged pages will be skipped
