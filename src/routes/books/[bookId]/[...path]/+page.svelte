@@ -523,7 +523,7 @@
 
 					{#if data.isTranslated}
 						<div class="translation-notice">
-							{$t('book.autoTranslated')}
+							{$t(data.authorTranslated ? 'book.authorTranslated' : 'book.autoTranslated')}
 						</div>
 					{/if}
 
