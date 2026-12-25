@@ -45,7 +45,13 @@
 	let saving = $state<Record<string, boolean>>({});
 	let saveError = $state<string | null>(null);
 
-	async function setBookSetting(book: any, key: 'isDraft' | 'isHidden', value: boolean) {
+	const TRANSLATION_MODES = ['auto', 'author', 'original'] as const;
+
+	async function setBookSetting(
+		book: any,
+		key: 'isDraft' | 'isHidden' | 'translationMode',
+		value: boolean | (typeof TRANSLATION_MODES)[number]
+	) {
 		if (book[key] === value || saving[book.id]) return;
 		const previous = book[key];
 		book[key] = value; // optimistic
@@ -61,6 +67,7 @@
 			const result = await response.json();
 			book.isDraft = result.isDraft;
 			book.isHidden = result.isHidden;
+			book.translationMode = result.translationMode;
 		} catch (e) {
 			console.error('Failed to save book settings:', e);
 			book[key] = previous;
@@ -174,6 +181,7 @@
 							<th>{$t('builds.bookName')}</th>
 							<th>{$t('manage.status')}</th>
 							<th>{$t('manage.visibility')}</th>
+							<th>{$t('manage.translation')}</th>
 						</tr>
 					</thead>
 					<tbody>
@@ -222,6 +230,22 @@
 										>
 											{$t('manage.hidden')}
 										</button>
+									</div>
+								</td>
+								<td>
+									<div class="segmented" role="group" aria-label={$t('manage.translation')}>
+										{#each TRANSLATION_MODES as mode}
+											<button
+												type="button"
+												class:active={(book.translationMode ?? 'auto') === mode}
+												aria-pressed={(book.translationMode ?? 'auto') === mode}
+												title={$t(`manage.translationHint.${mode}`)}
+												disabled={saving[book.id]}
+												onclick={() => setBookSetting(book, 'translationMode', mode)}
+											>
+												{$t(`manage.translationMode.${mode}`)}
+											</button>
+										{/each}
 									</div>
 								</td>
 							</tr>

@@ -16,7 +16,8 @@ const source = 'Compare long-read sequencing and Genome with `sequencing` and [l
 const fake = {
 	'./llm': 'export const callLLM = messages => globalThis.translateStub(messages), isLLMAvailable = () => true',
 	'./db/translation-logs': 'export const createTranslationLog = () => ({id: 1}), updateTranslationLog = () => {}',
-	'./translation-events': 'export const translationEvents = { emitLog() {}, emitStatus() {} }'
+	'./translation-events': 'export const translationEvents = { emitLog() {}, emitStatus() {} }',
+	'./db/book-settings': 'export const getTranslationMode = async () => globalThis.translationMode ?? "auto"'
 };
 let server, api, glossary, readAuthorPage;
 before(async () => {
@@ -127,4 +128,36 @@ test('Short chunks are checked for invented structure and headings travel with t
 	assert.ok(!out.includes('핵심 요약'));
 	assert.equal(out.split('\n\n').length, 4);
 	await fs.writeFile(path.join(root, chapter), source);
+});
+
+test('Translation mode: author only and original only', async () => {
+	await fs.writeFile(path.join(root, chapter), source);
+	await fs.writeFile(cache, '자동 번역');
+	const view = () => api.translatePage(id, chapter, source, 'ko');
+	try {
+		globalThis.translationMode = 'author';
+		assert.deepEqual(await view(), { markdown: source, translated: false }, 'no author page: original, not the machine translation');
+		await fs.writeFile(author, '# 저자 번역');
+		assert.deepEqual(await view(), { markdown: '# 저자 번역', translated: true, author: true });
+		await fs.rm(cache);
+		await fs.rm(cache + '.hash', { force: true });
+		await fs.rm(author);
+		globalThis.translateStub = ([, user]) => {
+			assert.ok(!user.content.includes('Compare'), 'pages must not be machine-translated in author mode');
+			return user.content.replace(/[A-Za-z]+/g, '번역');
+		};
+		await api.preTranslateBook(id, 'ko');
+		await assert.rejects(fs.access(cache), 'no page cache in author mode');
+
+		globalThis.translationMode = 'original';
+		await fs.writeFile(author, '# 저자 번역');
+		await fs.writeFile(cache, '자동 번역');
+		assert.deepEqual(await view(), { markdown: source, translated: false });
+		globalThis.translateStub = () => assert.fail('nothing is translated in original mode');
+		assert.equal(await api.preTranslateBook(id, 'ko'), null);
+		assert.equal(await api.translateText(id, 'Genome', 'ko', 'title'), 'Genome');
+	} finally {
+		delete globalThis.translationMode;
+		await fs.rm(author, { force: true });
+	}
 });

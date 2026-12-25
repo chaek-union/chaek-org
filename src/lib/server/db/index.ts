@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS book_settings (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255)
 );
+-- How readers of the other language see the book: auto (author translation,
+-- then machine translation), author (author translation only) or original.
+-- NULL means auto.
+ALTER TABLE book_settings ADD COLUMN IF NOT EXISTS translation_mode VARCHAR(16);
 
 -- Index for faster queries
 CREATE INDEX IF NOT EXISTS idx_translation_logs_book_id ON translation_logs(book_id);

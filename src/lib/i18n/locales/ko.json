@@ -108,6 +108,17 @@
 		"published": "출판",
 		"hidden": "숨김",
 		"visible": "공개",
-		"saveFailed": "저장하지 못했습니다. 다시 시도해 주세요."
+		"saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
+		"translation": "번역 방식",
+		"translationMode": {
+			"auto": "자동 번역",
+			"author": "저자 번역본만",
+			"original": "원문만"
+		},
+		"translationHint": {
+			"auto": "저자 번역본이 있으면 먼저 보여 주고, 없으면 자동 번역을 보여 줍니다",
+			"author": "저자 번역본만 보여 주고, 번역본이 없는 페이지는 원문을 보여 줍니다. 페이지를 자동 번역하지 않습니다",
+			"original": "번역본이 있어도 원문만 보여 주고 자동 번역을 하지 않습니다"
+		}
 	}
 }

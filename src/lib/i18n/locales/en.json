@@ -108,6 +108,17 @@
 		"published": "Published",
 		"hidden": "Hidden",
 		"visible": "Visible",
-		"saveFailed": "Couldn’t save. Try again."
+		"saveFailed": "Couldn’t save. Try again.",
+		"translation": "Translation",
+		"translationMode": {
+			"auto": "Automatic",
+			"author": "Author's only",
+			"original": "Original only"
+		},
+		"translationHint": {
+			"auto": "Show the author's translation where there is one, otherwise the machine translation",
+			"author": "Show only the author's translation; pages without one stay in the original and are not machine-translated",
+			"original": "Always show the original, even where a translation exists, and do not machine-translate"
+		}
 	}
 }

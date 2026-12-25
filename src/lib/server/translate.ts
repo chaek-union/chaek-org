@@ -10,6 +10,7 @@ import { BOOKS_DIR, isValidBookId } from './books';
 import { translationGlossary, type TranslationGlossary, invalidateGlossaryCache } from './glossary';
 import { readAuthorPage } from './author-translation';
 import { callLLM, isLLMAvailable } from './llm';
+import { getTranslationMode } from './db/book-settings';
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'book-translations');
 
@@ -549,6 +550,8 @@ export async function translatePage(
 ): Promise<{ markdown: string; translated: boolean; author?: boolean }> {
 	const bookLang = await detectBookLanguage(bookId);
 	if (bookLang === targetLocale) return { markdown, translated: false };
+	const mode = await getTranslationMode(bookId);
+	if (mode === 'original') return { markdown, translated: false };
 
 	try {
 		if (targetLocale === 'ko') {
@@ -562,6 +565,7 @@ export async function translatePage(
 	} catch {
 		// A broken include in an author file must not hide the cached page.
 	}
+	if (mode === 'author') return { markdown, translated: false };
 	try {
 		const cached = await fs.readFile(getTranslationCachePath(bookId, targetLocale, pagePath), 'utf-8');
 		return cached.trim() ? { markdown: cached, translated: true } : { markdown, translated: false };
@@ -580,6 +584,7 @@ export async function translateNavigation(
 ): Promise<typeof navigation> {
 	const bookLang = await detectBookLanguage(bookId);
 	if (bookLang === targetLocale) return navigation;
+	if (await getTranslationMode(bookId) === 'original') return navigation;
 
 	try {
 		return JSON.parse(await fs.readFile(path.join(CACHE_DIR, bookId, targetLocale, '_nav.json'), 'utf-8'));
@@ -599,6 +604,7 @@ export async function translateText(
 ): Promise<string> {
 	const bookLang = await detectBookLanguage(bookId);
 	if (bookLang === targetLocale) return text;
+	if (await getTranslationMode(bookId) === 'original') return text;
 
 	try {
 		return await fs.readFile(path.join(CACHE_DIR, bookId, targetLocale, `_${cacheKey}.txt`), 'utf-8');
@@ -617,6 +623,9 @@ export async function translateText(
 export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en', triggeredBy?: string): Promise<number | null> {
 	const bookLang = await detectBookLanguage(bookId);
 	if (bookLang === targetLocale) return null;
+	// Original only: nothing is translated (existing caches are kept for a switch back)
+	const mode = await getTranslationMode(bookId);
+	if (mode === 'original') return null;
 
 	const key = `${bookId}:${targetLocale}`;
 
@@ -717,7 +726,14 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 			} catch { /* no book.json or no title */ }
 		}
 
-		// 3. All pages — only translate if git hash changed
+		// 3. All pages — only translate if git hash changed. Author-only books
+		// show the original where there is no author translation.
+		if (mode === 'author') {
+			await log('Pages: author translations only, no machine translation');
+			await updateTranslationLog(logId, 'success');
+			await translationEvents.emitStatus(logId, 'success');
+			return logId;
+		}
 		const MAX_RETRIES = 3;
 		let pending = [...filePaths];
 		const finalFailed: string[] = [];
@@ -818,6 +834,8 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
  * missing or stale. Uses the same checks as preTranslateBook, without the LLM.
  */
 async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): Promise<boolean> {
+	const mode = await getTranslationMode(bookId);
+	if (mode === 'original') return false;
 	const gitHashes = await getGitFileHashes(bookId);
 
 	if (await pageNeedsTranslation(bookId, targetLocale, '_nav.json', await getSummaryHash(bookId, gitHashes))) return true;
@@ -829,6 +847,7 @@ async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): 
 		}
 	} catch { /* no book.json or no title */ }
 
+	if (mode === 'author') return false;
 	const bookRoot = await getBookRoot(bookId);
 	const bookRootRelative = path.relative(path.join(BOOKS_DIR, bookId), bookRoot);
 	for (const filePath of getFilePaths(await parseSummary(bookId))) {
@@ -838,6 +857,18 @@ async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): 
 		if (await pageNeedsTranslation(bookId, targetLocale, filePath, currentHash)) return true;
 	}
 	return false;
+}
+
+/**
+ * Translate whatever of one book is missing or stale, if anything (e.g.
+ * after its translation mode changed). Returns the log ID, or null if the
+ * book was already complete.
+ */
+export async function resumeBookTranslation(bookId: string): Promise<number | null> {
+	const bookLang = await detectBookLanguage(bookId);
+	const targetLocale = bookLang === 'ko' ? 'en' : 'ko';
+	if (!await bookNeedsTranslation(bookId, targetLocale)) return null;
+	return preTranslateBook(bookId, targetLocale);
 }
 
 let resumeRunning = false;
