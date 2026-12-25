@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { processBook } from '$lib/server/compiler';
-import { isValidBookId } from '$lib/server/books';
+import { bookExists, isValidBookId } from '$lib/server/books';
 
 const ALLOWED_ORG = 'chaek-union';
 
@@ -19,7 +19,25 @@ function verifySignature(body: Buffer, signature: string | null, secret: string)
 }
 
 /**
- * Handle GitHub webhook POST requests
+ * Whether a repository's commit is a book: it has book.json at the root (the
+ * same rule as the first-run discovery in db/index.ts). Throws if GitHub could
+ * not be asked, so the delivery fails and can be redelivered.
+ */
+async function commitHasBookJson(repoName: string, sha: string): Promise<boolean> {
+	const response = await fetch(
+		`https://raw.githubusercontent.com/${ALLOWED_ORG}/${encodeURIComponent(repoName)}/${sha}/book.json`,
+		{ method: 'HEAD', signal: AbortSignal.timeout(10_000) }
+	);
+	if (response.ok) return true;
+	if (response.status === 404) return false;
+	throw new Error(`GitHub answered ${response.status} for ${repoName}/book.json`);
+}
+
+const NO_COMMIT = /^0+$/;
+
+/**
+ * Handle GitHub webhook POST requests. Works per repository or as one
+ * organization webhook: pushes from repositories that are not books are ignored.
  */
 export const POST: RequestHandler = async ({ request }) => {
 	try {
@@ -55,6 +73,29 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		if (!isValidBookId(repoName)) {
 			return json({ error: 'Invalid repository name' }, { status: 400 });
+		}
+
+		// Books are built from their default branch; other branches and branch
+		// deletions change nothing on the site
+		const defaultBranch = payload.repository?.default_branch;
+		const sha: string = payload.after || '';
+		if (!sha || NO_COMMIT.test(sha) || (defaultBranch && payload.ref !== `refs/heads/${defaultBranch}`)) {
+			return json({ message: 'Not a push to the default branch, ignored' }, { status: 200 });
+		}
+
+		// A repository already on the site is a book; a new one must have book.json
+		if (!(await bookExists(repoName))) {
+			let isBook: boolean;
+			try {
+				isBook = await commitHasBookJson(repoName, sha);
+			} catch (err) {
+				console.error(`Could not check ${repoName} for book.json:`, err instanceof Error ? err.message : err);
+				return json({ error: 'Could not check the repository for book.json' }, { status: 502 });
+			}
+			if (!isBook) {
+				console.log(`Ignoring push from ${ALLOWED_ORG}/${repoName}: no book.json, not a book`);
+				return json({ message: 'Not a book (no book.json), ignored' }, { status: 200 });
+			}
 		}
 
 		// Never trust clone_url from the payload; always clone from the org
