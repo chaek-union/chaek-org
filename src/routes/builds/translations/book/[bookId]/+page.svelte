@@ -11,7 +11,7 @@
 	let translating = $state(false);
 	let clearingCache = $state(false);
 
-	const pageTitle = $derived(`${data.bookId.replace(/-/g, ' ')} - Translation Logs - ${$t('app.title')}`);
+	const pageTitle = $derived(`${data.bookName} - Translation Logs - ${$t('app.title')}`);
 
 	async function loadLogs() {
 		loading = true;
@@ -80,7 +80,7 @@
 	<div class="container">
 		<header class="builds-header">
 			<a href="/builds?tab=translations" class="btn btn-gray">← Back</a>
-			<h1>{data.bookId.replace(/-/g, ' ')}</h1>
+			<h1>{data.bookName}</h1>
 			<div class="header-actions">
 				<button
 					class="btn btn-gray"

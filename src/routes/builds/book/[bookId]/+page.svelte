@@ -10,7 +10,7 @@
 	let loading = $state(true);
 	let triggeringBuild = $state(false);
 
-	const pageTitle = $derived(`${data.bookId.replace(/-/g, ' ')} Builds - ${$t('app.title')}`);
+	const pageTitle = $derived(`${data.bookName} Builds - ${$t('app.title')}`);
 
 	async function loadBuilds() {
 		loading = true;
@@ -75,7 +75,7 @@
 	<div class="container">
 		<header class="builds-header">
 			<a href="/builds" class="btn btn-gray">← Back to Books</a>
-			<h1>{data.bookId.replace(/-/g, ' ')}</h1>
+			<h1>{data.bookName}</h1>
 			<button
 				class="btn btn-success"
 				onclick={triggerBuild}
