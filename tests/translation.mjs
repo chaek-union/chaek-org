@@ -100,3 +100,31 @@ test('Dropped placeholders trigger a retry and Markdown tokens round-trip', asyn
 	assert.equal(calls, 2);
 	assert.equal(await fs.readFile(cache, 'utf8'), source.replace('Compare', '비교').replace('long-read sequencing', '롱리드 시퀀싱'));
 });
+
+test('Short chunks are checked for invented structure and headings travel with their paragraph', async () => {
+	await fs.rm(author, { force: true });
+	const body = 'Sequencing reads are aligned to the reference genome before variants are called. '.repeat(20).trim();
+	const page = `# Chapter\n\n${body}\n\n## Key Takeaways\n\n${body}`;
+	await fs.writeFile(path.join(root, chapter), page);
+	await fs.rm(cache, { force: true });
+	await fs.rm(cache + '.paragraphs.json', { force: true });
+	const chunks = [];
+	let invented = 0;
+	globalThis.translateStub = ([, user]) => {
+		const text = user.content;
+		chunks.push(text);
+		// The first time the heading is sent, answer with an invented section
+		if (text.includes('Key Takeaways') && invented++ === 0) return '## 핵심 요약\n\n'.repeat(50).trim();
+		return text.replace(/<x id="\d+"\/>|[A-Za-z]+/g, w => w.startsWith('<') ? w : '번역');
+	};
+	await api.preTranslateBook(id, 'ko');
+	const headingChunks = chunks.filter(c => c.includes('Key Takeaways'));
+	assert.ok(headingChunks.length >= 2, 'the invented answer should be rejected and retried');
+	for (const c of chunks) assert.ok(!/^\s*#{1,6} [^\n]*\s*$/.test(c), `heading sent alone: ${c}`);
+	assert.ok(headingChunks.every(c => c.split('\n\n').length === 2), 'the heading should go out with its paragraph');
+	const out = await fs.readFile(cache, 'utf8');
+	assert.equal((out.match(/^## /gm) || []).length, 1);
+	assert.ok(!out.includes('핵심 요약'));
+	assert.equal(out.split('\n\n').length, 4);
+	await fs.writeFile(path.join(root, chapter), source);
+});

@@ -138,10 +138,33 @@ function validateTranslation(source: string, translated: string, sourceLang: str
 			: 'placeholder tags were duplicated or invented';
 	}
 
+	// Structure must match for every chunk, however short: a lone heading sent
+	// by itself can come back as an invented section with hundreds of headings
+	const srcParas = countParagraphs(source);
+	const outParas = countParagraphs(translated);
+	if (outParas !== srcParas) {
+		return `the output has ${outParas} paragraphs but the source has ${srcParas}; keep exactly one translated paragraph per source paragraph and add nothing`;
+	}
+	const srcHeadings = countHeadings(source);
+	const outHeadings = countHeadings(translated);
+	if (outHeadings !== srcHeadings) {
+		return `the output has ${outHeadings} Markdown headings but the source has ${srcHeadings}; translate only the given text and add nothing`;
+	}
+
 	const srcProse = proseOnly(source);
 	const outProse = proseOnly(translated);
 	const srcLetters = (srcProse.match(HANGUL_RE) || []).length + (srcProse.match(LATIN_RE) || []).length;
-	// Chunks that are almost all code/placeholders have nothing to check
+
+	// Upper length bound for every chunk. Short chunks (headings, captions) vary
+	// a lot in ratio, so they get a fixed allowance on top of the ratio.
+	const maxRatio = sourceLang === 'en' && targetLang === 'ko' ? 1.5 : 6;
+	const srcLength = srcProse.trim().length;
+	const outLength = outProse.trim().length;
+	if (outLength > srcLength * maxRatio + (srcLetters < 200 ? SHORT_CHUNK_ALLOWANCE : 0)) {
+		return 'the output is much longer than the source; content was added or repeated';
+	}
+
+	// Chunks that are almost all code/placeholders have nothing more to check
 	if (srcLetters < 20) return null;
 
 	// The chunk must be in the target language. Quoted examples and reference
@@ -173,15 +196,27 @@ function validateTranslation(source: string, translated: string, sourceLang: str
 		return `Chinese characters appeared in the output (${newHan.slice(0, 10).join('')}); write those words in ${targetLang === 'ko' ? 'Hangul' : 'English'}`;
 	}
 
-	// Length sanity check (Korean text is roughly 2-3x denser than English);
+	// Lower length bound (Korean text is roughly 2-3x denser than English);
 	// short chunks such as lone headings vary too much to judge
 	if (srcLetters < 200) return null;
-	const ratio = outProse.trim().length / Math.max(srcProse.trim().length, 1);
-	const [min, max] = sourceLang === 'en' && targetLang === 'ko' ? [0.2, 1.5] : [1.0, 6];
-	if (ratio < min) return 'the output is much shorter than the source; some content was dropped';
-	if (ratio > max) return 'the output is much longer than the source; content was added or repeated';
+	const minRatio = sourceLang === 'en' && targetLang === 'ko' ? 0.2 : 1.0;
+	if (outLength / Math.max(srcLength, 1) < minRatio) return 'the output is much shorter than the source; some content was dropped';
 
 	return null;
+}
+
+// Extra characters a short chunk may grow by beyond the ratio, e.g. "## Summary" → "## 요약 및 핵심 정리"
+const SHORT_CHUNK_ALLOWANCE = 60;
+const HEADING_LINE_RE = /^ {0,3}#{1,6}[ \t]+\S/gm;
+// A paragraph that is nothing but one ATX heading line
+const HEADING_ONLY_RE = /^ {0,3}#{1,6}[ \t]+[^\n]*$/;
+
+function countParagraphs(text: string): number {
+	return text.split(/\n\s*\n/).filter(p => p.trim()).length;
+}
+
+function countHeadings(text: string): number {
+	return (text.match(HEADING_LINE_RE) || []).length;
 }
 
 // Sampling temperature per attempt. The quantized model occasionally samples a
@@ -286,18 +321,33 @@ function protectMarkdown(markdown: string): { text: string; restore: (translated
 	return { text: result, restore };
 }
 
-/** Group consecutive paragraphs (given by index) into chunks of at most maxChunk characters. */
+function isHeadingOnly(paragraph: string): boolean {
+	return HEADING_ONLY_RE.test(paragraph.trim());
+}
+
+/**
+ * Group consecutive paragraphs (given by index) into chunks of at most
+ * maxChunk characters. Headings at the end of a chunk move to the next one,
+ * so a heading is always sent together with the paragraph it introduces
+ * (a chunk may then exceed maxChunk, as a single long paragraph already can).
+ */
 function chunkParagraphs(paragraphs: string[], indices: number[], maxChunk: number): number[][] {
 	const chunks: number[][] = [];
 	let current: number[] = [];
 	let length = 0;
+	const lengthOf = (chunk: number[]) => chunk.reduce((sum, i, k) => sum + paragraphs[i].length + (k > 0 ? 2 : 0), 0);
 
 	for (const i of indices) {
 		const paraLength = paragraphs[i].length;
 		if (current.length > 0 && length + paraLength + 2 > maxChunk) {
-			chunks.push(current);
-			current = [];
-			length = 0;
+			let split = current.length;
+			while (split > 0 && isHeadingOnly(paragraphs[current[split - 1]])) split--;
+			// A chunk of nothing but headings stays whole and takes this paragraph too
+			if (split > 0) {
+				chunks.push(current.slice(0, split));
+				current = current.slice(split);
+				length = lengthOf(current);
+			}
 		}
 		current.push(i);
 		length += paraLength + (current.length > 1 ? 2 : 0);
@@ -348,6 +398,19 @@ async function translateMarkdownContent(
 			pending.push(i);
 		}
 	});
+
+	// A changed heading whose following paragraph is cached would go out alone;
+	// translate that paragraph again so the heading travels with it
+	for (let k = 0; k < pending.length; k++) {
+		const i = pending[k];
+		const after = i + 1;
+		if (!isHeadingOnly(paragraphs[i]) || after >= paragraphs.length || pending.includes(after)) continue;
+		if (NO_PROSE_RE.test(paragraphs[after])) continue;
+		output[after] = null;
+		delete next[keys[after]];
+		reused--;
+		pending.splice(k + 1, 0, after);
+	}
 
 	// Translate the remaining paragraphs, keeping runs of neighbours together for context
 	const runs: number[][] = [];
