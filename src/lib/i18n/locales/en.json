@@ -81,7 +81,13 @@
 		"prevChapter": "Previous",
 		"nextChapter": "Next",
 		"authorTranslated": "This Korean translation was provided by the author.",
-		"autoTranslated": "This page has been automatically translated from its original language."
+		"autoTranslated": "This page has been automatically translated from its original language.",
+		"pullPrev": "Pull for the previous chapter",
+		"pullNext": "Pull for the next chapter",
+		"releasePrev": "Release for the previous chapter",
+		"releaseNext": "Release for the next chapter",
+		"firstChapter": "This is the first chapter",
+		"lastChapter": "This is the last chapter"
 	},
 	"chatbot": {
 		"title": "Chaek AI",

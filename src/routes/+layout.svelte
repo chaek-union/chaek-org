@@ -2,13 +2,15 @@
 	import BottomBar from '$lib/components/BottomBar.svelte';
 
 	let { children, data } = $props();
+	// Floating buttons (viewer menu, Chaek AI) sit just above the footer
+	let footerHeight = $state(0);
 </script>
 
-<div class="content-wrapper">
+<div class="content-wrapper" style:--footer-height="{footerHeight}px">
 	<div class="content">
 		{@render children?.()}
 	</div>
-	<div class="footer">
+	<div class="footer" bind:clientHeight={footerHeight}>
 		<BottomBar {data} />
 	</div>
 </div>

@@ -81,7 +81,13 @@
 		"prevChapter": "이전 장",
 		"nextChapter": "다음 장",
 		"authorTranslated": "저자가 제공한 한국어 번역본입니다.",
-		"autoTranslated": "이 페이지는 원문에서 자동 번역되었습니다."
+		"autoTranslated": "이 페이지는 원문에서 자동 번역되었습니다.",
+		"pullPrev": "당겨서 이전 장으로",
+		"pullNext": "당겨서 다음 장으로",
+		"releasePrev": "놓으면 이전 장으로 이동",
+		"releaseNext": "놓으면 다음 장으로 이동",
+		"firstChapter": "첫 장입니다",
+		"lastChapter": "마지막 장입니다"
 	},
 	"chatbot": {
 		"title": "Chaek AI",

@@ -51,11 +51,157 @@
 			: null
 	);
 
-	function navigateTo(page: NavItem | null) {
-		if (!page?.path) return;
+	function navigateTo(page: NavItem | null): Promise<void> {
+		if (!page?.path) return Promise.resolve();
 		const urlPath = page.path.replace(/\.md$/, '');
-		goto(`/books/${data.book.id}/${urlPath}`);
+		return goto(`/books/${data.book.id}/${urlPath}`);
 	}
+
+	// ── Pull past the top/bottom of a chapter to turn the page (touch) ─────
+	// The content follows the finger with growing resistance; a ring shows
+	// how close the pull is to turning the page. On the first/last chapter the
+	// pull still gives but only says there is no chapter that way.
+	const PULL_MAX = 130; // px the content can move at most
+	const PULL_TRIGGER = 76; // px of (resisted) movement that turns the page
+	let contentWrapperEl = $state<HTMLDivElement | undefined>();
+	let pullDir = $state<'prev' | 'next' | null>(null);
+	let pullDistance = $state(0);
+	let pullSettling = $state(false); // animate (spring back / settle) instead of following the finger
+	let pullNavigating = $state(false);
+	const pullTarget = $derived(pullDir === 'prev' ? prevPage : pullDir === 'next' ? nextPage : null);
+	const pullProgress = $derived(pullTarget ? Math.min(pullDistance / PULL_TRIGGER, 1) : 0);
+	const pullReady = $derived(!!pullTarget && pullDistance >= PULL_TRIGGER);
+	const pullLabel = $derived(
+		!pullDir
+			? ''
+			: !pullTarget
+				? $t(pullDir === 'prev' ? 'book.firstChapter' : 'book.lastChapter')
+				: $t(`book.${pullReady || pullNavigating ? 'release' : 'pull'}${pullDir === 'prev' ? 'Prev' : 'Next'}`)
+	);
+	const pullTitle = $derived(
+		pullTarget ? (pullTarget.title === '__INTRODUCTION__' ? $t('book.introduction') : pullTarget.title) : ''
+	);
+
+	function resistPull(raw: number): number {
+		return PULL_MAX * (1 - Math.exp(-raw / (PULL_MAX * 1.4)));
+	}
+
+	function releasePull() {
+		pullSettling = true;
+		pullDistance = 0;
+		setTimeout(() => {
+			if (pullDistance === 0 && !pullNavigating) pullDir = null;
+		}, 320);
+	}
+
+	// The floating buttons (menu, Chaek AI) step aside while pulling
+	$effect(() => {
+		document.documentElement.classList.toggle('chaek-pulling', pullDir !== null && pullDistance > 0);
+		return () => document.documentElement.classList.remove('chaek-pulling');
+	});
+
+	// A new page starts unpulled
+	$effect(() => {
+		data.currentPath;
+		pullNavigating = false;
+		pullSettling = false;
+		pullDistance = 0;
+		pullDir = null;
+	});
+
+	$effect(() => {
+		const el = contentWrapperEl;
+		if (!el) return;
+		let startX = 0;
+		let startY = 0;
+		let atTop = false;
+		let atBottom = false;
+		let tracking = false; // touch began at an edge, direction not decided yet
+		let active = false; // pulling
+		let wasReady = false;
+
+		function onStart(e: TouchEvent) {
+			active = false;
+			tracking = false;
+			if (e.touches.length !== 1 || pullNavigating) return;
+			startX = e.touches[0].clientX;
+			startY = e.touches[0].clientY;
+			atTop = el!.scrollTop <= 0;
+			atBottom = el!.scrollTop + el!.clientHeight >= el!.scrollHeight - 2;
+			tracking = atTop || atBottom;
+			wasReady = false;
+		}
+
+		function onMove(e: TouchEvent) {
+			if (!tracking && !active) return;
+			if (e.touches.length !== 1) {
+				if (active) releasePull();
+				tracking = active = false;
+				return;
+			}
+			const x = e.touches[0].clientX;
+			const y = e.touches[0].clientY;
+			if (!active) {
+				const dx = x - startX;
+				const dy = y - startY;
+				if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+				tracking = false;
+				// Sideways swipes (wide tables, code) are not pulls
+				if (Math.abs(dx) > Math.abs(dy)) return;
+				if (dy > 0 && atTop) pullDir = 'prev';
+				else if (dy < 0 && atBottom) pullDir = 'next';
+				else return;
+				active = true;
+				pullSettling = false;
+				startY = y;
+			}
+			const raw = pullDir === 'prev' ? y - startY : startY - y;
+			if (raw <= 0) {
+				// Back past the start: let the page scroll normally again
+				pullDistance = 0;
+				return;
+			}
+			if (e.cancelable) e.preventDefault();
+			pullDistance = resistPull(raw);
+			const ready = !!pullTarget && pullDistance >= PULL_TRIGGER;
+			if (ready && !wasReady) navigator.vibrate?.(8);
+			wasReady = ready;
+		}
+
+		function onEnd() {
+			tracking = false;
+			if (!active) return;
+			active = false;
+			const target = pullTarget;
+			if (target && pullDistance >= PULL_TRIGGER) {
+				pullNavigating = true;
+				pullSettling = true;
+				pullDistance = PULL_TRIGGER;
+				navigateTo(target)
+					.catch(() => {})
+					.finally(() => {
+						if (pullNavigating) {
+							pullNavigating = false;
+							releasePull();
+						}
+					});
+			} else {
+				releasePull();
+			}
+		}
+
+		el.addEventListener('touchstart', onStart, { passive: true });
+		// Not passive: while pulling, the native scroll/bounce must not also move the page
+		el.addEventListener('touchmove', onMove, { passive: false });
+		el.addEventListener('touchend', onEnd);
+		el.addEventListener('touchcancel', onEnd);
+		return () => {
+			el.removeEventListener('touchstart', onStart);
+			el.removeEventListener('touchmove', onMove);
+			el.removeEventListener('touchend', onEnd);
+			el.removeEventListener('touchcancel', onEnd);
+		};
+	});
 
 	// Set chatbot visibility based on screen size on mount
 	$effect(() => {
@@ -406,7 +552,7 @@
 
 <svelte:head>
 	<title>{pageTitle}</title>
-	<link rel="stylesheet" href="/book-viewer.css" />
+	<link rel="stylesheet" href="/book-viewer.css?v=2" />
 	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github.min.css" />
 </svelte:head>
 
@@ -502,7 +648,14 @@
 					</div>
 				{/if}
 
-				<div class="book-content-wrapper">
+				<div class="book-content-wrapper" bind:this={contentWrapperEl}>
+					<div
+						class="pull-content"
+						class:pull-settling={pullSettling}
+						style:transform={pullDistance
+							? `translate3d(0, ${pullDir === 'next' ? -pullDistance : pullDistance}px, 0)`
+							: null}
+					>
 					<!-- Chapter navigation top -->
 					<div class="chapter-nav">
 						{#if prevPage}
@@ -532,7 +685,44 @@
 					<div class="book-content" onclick={handleLinkClick}>
 						{@html data.htmlContent}
 					</div>
+					</div>
 				</div>
+
+				{#if pullDir}
+					<div
+						class="pull-indicator pull-{pullDir}"
+						class:ready={pullReady || pullNavigating}
+						class:edge={!pullTarget}
+						class:pull-settling={pullSettling}
+						style:--pull-offset="{pullDistance}px"
+						style:--pull-progress={pullProgress}
+						style:--pull-fade={Math.max(0, Math.min(1, (pullDistance - 16) / 36))}
+						aria-hidden="true"
+					>
+						<svg class="pull-ring" width="32" height="32" viewBox="0 0 32 32">
+							{#if pullTarget}
+								<circle class="pull-ring-track" cx="16" cy="16" r="13" />
+								<circle
+									class="pull-ring-fill"
+									cx="16"
+									cy="16"
+									r="13"
+									pathLength="100"
+									stroke-dasharray="100"
+									stroke-dashoffset={100 - pullProgress * 100}
+								/>
+								<path class="pull-arrow" d="M16 22V10M11 15l5-5 5 5" />
+							{:else}
+								<circle class="pull-ring-track" cx="16" cy="16" r="13" />
+								<path class="pull-arrow" d="M11 16h10" />
+							{/if}
+						</svg>
+						<div class="pull-text">
+							<span class="pull-label">{pullLabel}</span>
+							{#if pullTitle}<span class="pull-title">{pullTitle}</span>{/if}
+						</div>
+					</div>
+				{/if}
 			</div>
 
 			{#if chatbotVisible}
@@ -571,3 +761,148 @@
 		</svg>
 	</button>
 </div>
+
+<style>
+	.book-main {
+		position: relative;
+	}
+
+	/* The pull replaces the browser's own bounce on touch screens */
+	@media (pointer: coarse) {
+		.book-content-wrapper {
+			overscroll-behavior-y: none;
+		}
+	}
+
+	.pull-settling {
+		transition: transform 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+	}
+
+	.pull-indicator {
+		position: absolute;
+		left: 50%;
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		max-width: min(85%, 22rem);
+		padding: 0.45rem 0.9rem 0.45rem 0.5rem;
+		border-radius: 999px;
+		background: white;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+		color: var(--text-secondary);
+		pointer-events: none;
+		opacity: var(--pull-fade);
+	}
+
+	/* Centered in the gap the pull opens */
+	.pull-prev {
+		top: 0;
+		transform: translate(-50%, calc(var(--pull-offset) / 2 - 50%));
+	}
+
+	.pull-next {
+		bottom: 0;
+		transform: translate(-50%, calc(50% - var(--pull-offset) / 2));
+	}
+
+	.pull-indicator.pull-settling {
+		transition:
+			transform 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.15),
+			opacity 0.2s;
+	}
+
+	.pull-ring {
+		flex-shrink: 0;
+	}
+
+	.pull-ring circle {
+		fill: none;
+		stroke-width: 2.5;
+	}
+
+	.pull-ring-track {
+		stroke: var(--border-color);
+	}
+
+	.pull-ring-fill {
+		stroke: var(--color-primary);
+		stroke-linecap: round;
+		transform: rotate(-90deg);
+		transform-origin: center;
+	}
+
+	.pull-arrow {
+		fill: none;
+		stroke: var(--color-primary);
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+		transform-origin: center;
+		transform: scale(calc(0.8 + var(--pull-progress) * 0.2));
+		transition: transform 0.15s;
+	}
+
+	/* Previous is above: arrow up; next is below: arrow down */
+	.pull-next .pull-arrow {
+		transform: rotate(180deg) scale(calc(0.8 + var(--pull-progress) * 0.2));
+	}
+
+	.pull-indicator.ready .pull-ring-track {
+		stroke: var(--color-primary);
+		fill: var(--color-primary);
+	}
+
+	.pull-indicator.ready .pull-arrow {
+		stroke: white;
+	}
+
+	.pull-indicator.edge .pull-arrow {
+		stroke: var(--text-muted);
+		transform: none;
+	}
+
+	.pull-text {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		line-height: 1.25;
+	}
+
+	.pull-label {
+		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--text-primary, #222);
+	}
+
+	.pull-indicator.ready .pull-label {
+		color: var(--color-primary);
+	}
+
+	.pull-title {
+		font-size: 0.72rem;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.mobile-menu-btn {
+		transition:
+			opacity 0.2s,
+			transform 0.2s,
+			background 0.2s;
+	}
+
+	:global(html.chaek-pulling) .mobile-menu-btn {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.pull-settling,
+		.pull-indicator.pull-settling,
+		.pull-arrow {
+			transition: none;
+		}
+	}
+</style>

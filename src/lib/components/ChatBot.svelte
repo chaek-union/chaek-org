@@ -202,20 +202,11 @@
 		<ChatInput onSend={sendMessage} disabled={isLoading} />
 	</div>
 {:else}
-	<button class="chatbot-toggle" onclick={onToggle} title="Show AI Assistant">
-		<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-			<!-- Chat bubble -->
-			<path d="M14 4h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1l-2 2v-2h-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>
-			<!-- Robot head -->
-			<rect x="4" y="14" width="10" height="8" rx="1"/>
-			<!-- Antenna -->
-			<line x1="9" y1="12" x2="9" y2="14"/>
-			<circle cx="9" cy="11.5" r="0.5" fill="currentColor"/>
-			<!-- Eyes -->
-			<circle cx="7" cy="17" r="0.7" fill="currentColor"/>
-			<circle cx="11" cy="17" r="0.7" fill="currentColor"/>
-			<!-- Mouth -->
-			<line x1="7" y1="19.5" x2="11" y2="19.5" stroke-linecap="round"/>
+	<button class="chatbot-toggle" onclick={onToggle} title="Chaek AI" aria-label="Chaek AI">
+		<!-- Speech bubble with a sparkle -->
+		<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z" />
+			<path d="M13 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="currentColor" stroke-width="1" />
 		</svg>
 	</button>
 {/if}
@@ -310,42 +301,55 @@
 		color: var(--text-muted);
 	}
 
+	/* Mirrors the mobile menu button (book-viewer.css .mobile-menu-btn) in the
+	   opposite corner: same size, inset and look, just above the site footer */
 	.chatbot-toggle {
 		position: fixed;
-		bottom: 85px;
-		right: 2.5rem;
+		bottom: calc(var(--footer-height, 0px) + 1rem);
+		right: calc(1.5rem + env(safe-area-inset-right, 0px));
 		width: 3rem;
 		height: 3rem;
 		border-radius: 50%;
-		background: var(--color-primary-light);
-		color: var(--color-primary);
-		border: 2px solid var(--color-primary);
+		background: var(--color-primary);
+		color: white;
+		border: none;
 		cursor: pointer;
-		font-size: 1.5rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-		transition: all 0.2s;
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+		transition: background 0.2s, transform 0.2s, opacity 0.2s;
 		z-index: 1001;
+		-webkit-tap-highlight-color: transparent;
 	}
 
-	.chatbot-toggle:hover {
-		transform: scale(1.1);
-		background: var(--color-primary);
-		color: white;
-		box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
+	/* Out of the way while a page is being pulled (see the book viewer) */
+	:global(html.chaek-pulling) .chatbot-toggle {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.chatbot-toggle:focus-visible {
+		outline: 2px solid var(--color-primary);
+		outline-offset: 3px;
+	}
+
+	/* Hover only where there is one; on touch screens it would stick after a tap */
+	@media (hover: hover) {
+		.chatbot-toggle:hover {
+			background: var(--color-primary-hover);
+			transform: scale(1.05);
+		}
+	}
+
+	.chatbot-toggle:active {
+		transform: scale(0.95);
 	}
 
 	@media (max-width: 1280px) {
 		.chatbot {
 			border-left: none;
 			border-top: 1px solid var(--border-color);
-		}
-
-		.chatbot-toggle {
-			bottom: 85px;
-			right: 2.5rem;
 		}
 	}
 </style>
