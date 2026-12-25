@@ -68,12 +68,30 @@ export async function detectBookLanguage(bookId: string): Promise<'ko' | 'en'> {
 
 // ── Translation prompt ─────────────────────────────────────────────────────
 
+// Korean textbook style, condensed from the chaek-union writing rules to what
+// applies to translation. Kept short: it is sent with every chunk and the
+// local model's context is small. Glossary terms take precedence.
+const KOREAN_STYLE = `한국어 교재 문체 규칙 (뜻은 원문 그대로 두고 표현만 다듬는다. 용어집과 겹치면 용어집을 따른다):
+- 문장은 평서형 해라체로 맺는다: ~다, ~했다, ~해 왔다, ~라 할 수 있다. 합니다체(~습니다)와 해요체(~요)는 쓰지 않는다. ~하였다 대신 ~했다를 쓴다.
+- 번역체를 피한다: 무생물 주어 + 사역(…은 …을 가능하게 했다 → …하면서 …가 가능해졌다), 기관 주어의 능동 행위(HUPO가 마련한 → HUPO에서 마련된), 기계적인 "~중 하나이다", "~에 있어", "존재한다"(→ 있다), "역할을 수행하다", "~들" 남용.
+- 낱말: 이용 → 활용, 견주다 → 비교하다, 명사+이어서/여서(이유) → ~이므로, 닮았다 → 닮아 있다.
+- 관련된 짧은 문장이 끊겨 이어지면 ~며, ~고, ~으나, ~지만으로 자연스럽게 잇되, 원문의 내용을 빼거나 더하지 않는다.
+- 영어 관용 비유(cornerstone, leap, fuel 등)는 직역하지 말고 사실대로 옮긴다(기반, 발전, 촉진).
+- 표기: 효소 접미사 -ase는 -에이스(키네이스, 뉴클레이스, 프로테이스). 생명과학 용어는 2022 개정 교육과정 영어식 표기(마이토콘드리아, 라이보솜, 라이소좀, 라이보스, 뉴클레오타이드, 펩타이드, 사이토신).
+- 괄호 영문 병기는 생명정보학·유전체학 전문 용어(방법, 도구, 데이터 유형, 모델, 분포)의 첫 등장에만 한다. 예: RNA 시퀀싱(RNA-seq). 일반 낱말(비편향적, 확률적 등)에는 병기하지 않는다.
+- 문장 속 em 대시(—), --, 나열용 가운뎃점(·)을 쓰지 않는다(줄 전체가 ---인 마크다운 구분선은 그대로 둔다). 쉼표, 괄호, "즉", "와/과", "및"으로 바꾼다.
+- ##, ### 제목에는 콜론을 쓰지 않고 하나의 명사구로 합친다(Hardy-Weinberg Equilibrium: Principles and Tests → Hardy-Weinberg 평형 원리와 검정). # 장 제목은 원문 형식을 유지한다.`;
+
+// Bump when the translation prompt changes in a way that should not mix with
+// earlier output on one page; part of every paragraph-cache key
+const PROMPT_VERSION = 'ko-style-2026-12-25';
+
 function buildTranslatePrompt(sourceLang: string, targetLang: string, isMarkdown: boolean, glossaryText = ''): string {
 	const src = LANG_NAMES[sourceLang] || sourceLang;
 	const tgt = LANG_NAMES[targetLang] || targetLang;
 
 	const style = targetLang === 'ko'
-		? '- Write natural, fluent academic Korean as found in a university textbook. Keep the sentence-ending style of a Korean textbook consistent (합니다체 for prose unless the source is clearly informal). Technical terms may keep the English in parentheses on first use, e.g. 전사체(transcriptome).\n- Write only in Hangul. Never use Chinese characters (漢字/汉字), not even for technical terms.\n- Quotations in languages other than English (e.g. German or Latin) may stay in the original language.'
+		? '- Write natural, fluent academic Korean as found in a university textbook.\n- Write only in Hangul. Never use Chinese characters (漢字/汉字), not even for technical terms.\n- Quotations in languages other than English (e.g. German or Latin) may stay in the original language.\n' + KOREAN_STYLE
 		: '- Write natural, fluent academic English as found in a university textbook. Do not leave any Korean words; romanize or translate Korean proper nouns.';
 
 	if (isMarkdown) {
@@ -365,10 +383,11 @@ type ParagraphCache = Record<string, string>;
 
 function paragraphKey(source: string, glossaryText: string): string {
 	// The glossary steers wording, so a glossary change invalidates every entry
-	return createHash('sha256').update(glossaryText).update('\0').update(source).digest('hex').slice(0, 32);
+	return createHash('sha256').update(PROMPT_VERSION).update('\0').update(glossaryText).update('\0').update(source).digest('hex').slice(0, 32);
 }
 
-const NO_PROSE_RE = /^\s*(<x id="\d+"\/>\s*)*$/;
+// Only placeholders or thematic breaks (---, ***): nothing for the model to translate
+const NO_PROSE_RE = /^\s*(?:(?:<x id="\d+"\/>|(?:[-*_][ \t]*){3,})\s*)*$/;
 
 async function translateMarkdownContent(
 	markdown: string,
