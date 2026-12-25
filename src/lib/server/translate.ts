@@ -8,7 +8,7 @@ import { createTranslationLog, updateTranslationLog } from './db/translation-log
 import { translationEvents } from './translation-events';
 import { BOOKS_DIR, isValidBookId } from './books';
 import { translationGlossary, type TranslationGlossary, invalidateGlossaryCache } from './glossary';
-import { readAuthorPage } from './author-translation';
+import { readAuthorPage, applyAuthorNavigation, authorBookTitle } from './author-translation';
 import { callLLM, isLLMAvailable } from './llm';
 import { getTranslationMode } from './db/book-settings';
 
@@ -586,10 +586,15 @@ export async function translateNavigation(
 	if (bookLang === targetLocale) return navigation;
 	if (await getTranslationMode(bookId) === 'original') return navigation;
 
+	let translated = navigation;
 	try {
-		return JSON.parse(await fs.readFile(path.join(CACHE_DIR, bookId, targetLocale, '_nav.json'), 'utf-8'));
+		translated = JSON.parse(await fs.readFile(path.join(CACHE_DIR, bookId, targetLocale, '_nav.json'), 'utf-8'));
+	} catch { /* no machine translation yet */ }
+	// The author's own chapter headings win over the machine translation
+	try {
+		return await applyAuthorNavigation(await getBookRoot(bookId), navigation, translated, targetLocale);
 	} catch {
-		return navigation;
+		return translated;
 	}
 }
 
@@ -606,6 +611,12 @@ export async function translateText(
 	if (bookLang === targetLocale) return text;
 	if (await getTranslationMode(bookId) === 'original') return text;
 
+	if (cacheKey === 'title') {
+		try {
+			const author = await authorBookTitle(await getBookRoot(bookId), text, targetLocale);
+			if (author) return author;
+		} catch { /* fall back to the machine translation */ }
+	}
 	try {
 		return await fs.readFile(path.join(CACHE_DIR, bookId, targetLocale, `_${cacheKey}.txt`), 'utf-8');
 	} catch {

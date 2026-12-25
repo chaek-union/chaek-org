@@ -161,3 +161,43 @@ test('Translation mode: author only and original only', async () => {
 		await fs.rm(author, { force: true });
 	}
 });
+
+test("The author's headings translate the book title and table of contents", async () => {
+	const intro = 'part1/intro.md';
+	await fs.mkdir(path.join(root, 'part1'), { recursive: true });
+	await fs.mkdir(path.join(root, 'translations/ko/part1'), { recursive: true });
+	await fs.writeFile(path.join(root, 'README.md'), '# Genome Book\n\ntext');
+	await fs.writeFile(path.join(root, 'translations/ko/README.md'), '# 유전체 책\n\n본문');
+	await fs.writeFile(path.join(root, chapter), '# Chapter 10. Genome\n\ntext');
+	await fs.writeFile(author, '# 10장. 유전체\n\n본문');
+	await fs.writeFile(path.join(root, intro), '# Part 1. Basics: Where It Starts\n\ntext');
+	await fs.writeFile(path.join(root, 'translations/ko', intro), '# 1부. 기초: 시작점\n\n본문');
+	const nav = [
+		{ title: 'Part 1. Basics', isHeader: true, children: [{ title: 'Introduction', path: intro }] },
+		{ title: 'Chapter 10. Genome', path: chapter },
+		{ title: 'Unmatched', path: 'README.md' }
+	];
+	const navCache = path.join(temp, 'data/book-translations', id, 'ko', '_nav.json');
+	await fs.writeFile(navCache, JSON.stringify([
+		{ title: '제1부. 기초', isHeader: true, children: [{ title: '소개', path: intro }] },
+		{ title: '제10장. 지놈', path: chapter },
+		{ title: '기계 번역', path: 'README.md' }
+	]));
+	try {
+		const shown = await api.translateNavigation(id, nav, 'ko');
+		assert.equal(shown[0].title, '1부. 기초', 'part header from the page heading before the colon');
+		assert.equal(shown[0].children[0].title, '소개', 'heading does not match the entry: machine translation stays');
+		assert.equal(shown[1].title, '10장. 유전체');
+		assert.equal(shown[2].title, '기계 번역');
+		assert.equal(await api.translateText(id, 'Genome Book', 'ko', 'title'), '유전체 책');
+		globalThis.translationMode = 'original';
+		assert.equal((await api.translateNavigation(id, nav, 'ko'))[1].title, 'Chapter 10. Genome');
+		assert.equal(await api.translateText(id, 'Genome Book', 'ko', 'title'), 'Genome Book');
+	} finally {
+		delete globalThis.translationMode;
+		await fs.rm(author, { force: true });
+		await fs.rm(navCache, { force: true });
+		await fs.writeFile(path.join(root, 'README.md'), 'Genome');
+		await fs.writeFile(path.join(root, chapter), source);
+	}
+});
