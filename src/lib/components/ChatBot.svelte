@@ -203,10 +203,10 @@
 	</div>
 {:else}
 	<button class="chatbot-toggle" onclick={onToggle} title="Chaek AI" aria-label="Chaek AI">
-		<!-- Speech bubble with a sparkle -->
-		<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z" />
-			<path d="M13 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="currentColor" stroke-width="1" />
+		<!-- Speech bubble with a sparkle in its corner -->
+		<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M20 12.5v2A2.5 2.5 0 0 1 17.5 17H10l-4.5 3.5V17A1.5 1.5 0 0 1 4 15.5v-9A2.5 2.5 0 0 1 6.5 4H12" />
+			<path d="M17.5 2.5c.3 2.2 1.3 3.2 3.5 3.5-2.2.3-3.2 1.3-3.5 3.5-.3-2.2-1.3-3.2-3.5-3.5 2.2-.3 3.2-1.3 3.5-3.5z" fill="currentColor" stroke-width="1.2" />
 		</svg>
 	</button>
 {/if}
@@ -301,8 +301,9 @@
 		color: var(--text-muted);
 	}
 
-	/* Mirrors the mobile menu button (book-viewer.css .mobile-menu-btn) in the
-	   opposite corner: same size, inset and look, just above the site footer */
+	/* Same size and height as the mobile menu button (book-viewer.css
+	   .mobile-menu-btn) in the opposite corner, just above the site footer;
+	   light, so it does not compete with the page */
 	.chatbot-toggle {
 		position: fixed;
 		bottom: calc(var(--footer-height, 0px) + 1rem);
@@ -310,9 +311,10 @@
 		width: 3rem;
 		height: 3rem;
 		border-radius: 50%;
-		background: var(--color-primary);
-		color: white;
-		border: none;
+		box-sizing: border-box;
+		background: white;
+		color: var(--color-primary);
+		border: 2px solid var(--color-primary);
 		cursor: pointer;
 		display: flex;
 		align-items: center;
@@ -337,7 +339,7 @@
 	/* Hover only where there is one; on touch screens it would stick after a tap */
 	@media (hover: hover) {
 		.chatbot-toggle:hover {
-			background: var(--color-primary-hover);
+			background: var(--color-primary-light);
 			transform: scale(1.05);
 		}
 	}
