@@ -7,7 +7,8 @@ import { processMarkdown } from './markdown-processor';
 import { createTranslationLog, updateTranslationLog } from './db/translation-logs';
 import { translationEvents } from './translation-events';
 import { BOOKS_DIR, isValidBookId } from './books';
-import { loadBookGlossary, buildGlossaryPrompt, invalidateGlossaryCache } from './glossary';
+import { translationGlossary, type TranslationGlossary, invalidateGlossaryCache } from './glossary';
+import { readAuthorPage } from './author-translation';
 import { callLLM, isLLMAvailable } from './llm';
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'book-translations');
@@ -81,7 +82,7 @@ function buildTranslatePrompt(sourceLang: string, targetLang: string, isMarkdown
 			'Rules:',
 			`- Translate EVERY sentence, heading, list item, table cell, blockquote, image caption and HTML text node into ${tgt}. Never leave a sentence in ${src}, never summarize, never skip a paragraph.`,
 			'- Preserve ALL Markdown formatting exactly (headings, lists, bold, italic, tables, blockquotes, links, HTML tags and attributes)',
-			'- Every <x id="N"/> tag is a placeholder for code, a URL or an image. Copy each one exactly once, unchanged, at the matching position. Do not add, drop, renumber or reformat them.',
+			'- Every <x id="N"/> tag is a placeholder for code, a URL, an image or a glossary term. Copy each one exactly once, unchanged, at the matching position. Do not add, drop, renumber or reformat them.',
 			'- Keep code identifiers, gene/protein symbols, file names, commands, numbers and citations unchanged',
 			'- Do not add, remove, or reorder any structural elements',
 			style,
@@ -193,8 +194,13 @@ const CHUNK_TEMPERATURES = [0.1, 0.4, 0.7, 0.4, 0.7];
 const GRAMMAR_FROM_ATTEMPT = 3;
 const NO_HAN_GRAMMAR = 'root ::= [^\\u4E00-\\u9FFF]*';
 
-async function translateSingle(text: string, sourceLang: string, targetLang: string, isMarkdown = false, glossaryText = '', signal?: AbortSignal): Promise<string> {
-	const prompt = buildTranslatePrompt(sourceLang, targetLang, isMarkdown, glossaryText);
+async function translateSingle(text: string, sourceLang: string, targetLang: string, isMarkdown: boolean, glossary: TranslationGlossary, signal?: AbortSignal): Promise<string> {
+	const terms = glossary.match?.(text);
+	if (terms) {
+		text = terms.masked;
+		if (NO_PROSE_RE.test(text)) return terms.restore(text);
+	}
+	const prompt = buildTranslatePrompt(sourceLang, targetLang, isMarkdown, glossary.prompt) + (terms?.hint ?? '');
 	const messages = [
 		{ role: 'system' as const, content: prompt },
 		{ role: 'user' as const, content: text }
@@ -203,7 +209,7 @@ async function translateSingle(text: string, sourceLang: string, targetLang: str
 	// quality comes from the prompt and the validation loop instead.
 	const options = { temperature: 0.1, maxTokens: 8192, thinking: 'off' as const, signal, background: true };
 
-	if (!isMarkdown) return callLLM(messages, options);
+	if (!isMarkdown && !terms) return callLLM(messages, options);
 
 	let lastProblem = '';
 	let feedback = '';
@@ -226,17 +232,17 @@ async function translateSingle(text: string, sourceLang: string, targetLang: str
 			continue;
 		}
 		const problem = validateTranslation(text, translated, sourceLang, targetLang);
-		if (!problem) return translated;
+		if (!problem) return terms ? terms.restore(translated) : translated;
 		lastProblem = feedback = problem;
 		if (problem.startsWith('Chinese characters')) hanLeaked = true;
 	}
 	throw new Error(`Chunk failed after ${CHUNK_TEMPERATURES.length} attempts: ${lastProblem}`);
 }
 
-async function translateBatch(texts: string[], sourceLang: string, targetLang: string, glossaryText = '', signal?: AbortSignal): Promise<string[]> {
+async function translateBatch(texts: string[], sourceLang: string, targetLang: string, glossary: TranslationGlossary, signal?: AbortSignal): Promise<string[]> {
 	const results: string[] = [];
 	for (let i = 0; i < texts.length; i++) {
-		results.push(await translateSingle(texts[i], sourceLang, targetLang, false, glossaryText, signal));
+		results.push(await translateSingle(texts[i], sourceLang, targetLang, false, glossary, signal));
 	}
 	return results;
 }
@@ -318,7 +324,7 @@ async function translateMarkdownContent(
 	markdown: string,
 	sourceLang: string,
 	targetLang: string,
-	glossaryText = '',
+	glossary: TranslationGlossary,
 	signal?: AbortSignal,
 	previous: ParagraphCache = {}
 ): Promise<{ markdown: string; paragraphs: ParagraphCache; reused: number; translated: number }> {
@@ -327,7 +333,7 @@ async function translateMarkdownContent(
 	const paragraphs = protectedText.split(/\n\n/);
 	const output: (string | null)[] = new Array(paragraphs.length).fill(null);
 	const next: ParagraphCache = {};
-	const keys = paragraphs.map(p => paragraphKey(restore(p), glossaryText));
+	const keys = paragraphs.map(p => paragraphKey(restore(p), glossary.cacheKey));
 	const pending: number[] = [];
 	let reused = 0;
 
@@ -353,7 +359,7 @@ async function translateMarkdownContent(
 	for (const run of runs) {
 		for (const chunk of chunkParagraphs(paragraphs, run, 1500)) {
 			const source = chunk.map(i => paragraphs[i]).join('\n\n');
-			const translated = await translateSingle(source, sourceLang, targetLang, true, glossaryText, signal);
+			const translated = await translateSingle(source, sourceLang, targetLang, true, glossary, signal);
 			const outParas = translated.split(/\n\n/);
 			const aligned = outParas.length === chunk.length && chunk.every((i, k) =>
 				(paragraphs[i].match(PLACEHOLDER_RE) || []).join() === (outParas[k].match(PLACEHOLDER_RE) || []).join()
@@ -448,23 +454,35 @@ async function pageNeedsTranslation(
 	return storedHash !== currentHash; // Hash mismatch = content changed
 }
 
-// ── Public API (cache-only reads) ───────────────────────────────────────────
+// ── Public API (no live translation) ───────────────────────────────────────────
 
 /**
- * Read translated page from cache. Returns original if not cached.
+ * Prefer an author page, then the existing machine cache, then the original.
  */
 export async function translatePage(
 	bookId: string,
 	pagePath: string,
 	markdown: string,
 	targetLocale: 'ko' | 'en'
-): Promise<{ markdown: string; translated: boolean }> {
+): Promise<{ markdown: string; translated: boolean; author?: boolean }> {
 	const bookLang = await detectBookLanguage(bookId);
 	if (bookLang === targetLocale) return { markdown, translated: false };
 
 	try {
+		if (targetLocale === 'ko') {
+			const bookRoot = await getBookRoot(bookId);
+			const author = await readAuthorPage(bookRoot, pagePath, targetLocale);
+			if (author) {
+				const processed = await processMarkdown(bookId, author, { bookRoot });
+				return { markdown: processed, translated: true, author: true };
+			}
+		}
+	} catch {
+		// A broken include in an author file must not hide the cached page.
+	}
+	try {
 		const cached = await fs.readFile(getTranslationCachePath(bookId, targetLocale, pagePath), 'utf-8');
-		return { markdown: cached, translated: true };
+		return cached.trim() ? { markdown: cached, translated: true } : { markdown, translated: false };
 	} catch {
 		return { markdown, translated: false };
 	}
@@ -546,10 +564,9 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 		const filePaths = getFilePaths(navigation);
 
 		// Load glossary for this book
-		const glossaryEntries = await loadBookGlossary(bookId);
-		const glossaryText = buildGlossaryPrompt(glossaryEntries, bookLang, targetLocale);
-		if (glossaryEntries.length > 0) {
-			await log(`Loaded ${glossaryEntries.length} glossary term(s)`);
+		const glossary = await translationGlossary(bookId, bookLang, targetLocale);
+		if (glossary.count > 0) {
+			await log(`Loaded ${glossary.count} glossary term(s)`);
 		}
 
 		// Get git hashes for change detection
@@ -577,7 +594,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 			let translatedNav = navigation;
 			if (titles.length > 0) {
 				await log(`Translating ${titles.length} navigation titles...`);
-				const translatedTitles = await translateBatch(titles, bookLang, targetLocale, glossaryText, signal);
+				const translatedTitles = await translateBatch(titles, bookLang, targetLocale, glossary, signal);
 				let idx = 0;
 				function applyTitles(items: typeof navigation): typeof navigation {
 					return items.map((item) => {
@@ -609,7 +626,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 				const bookJson = JSON.parse(await fs.readFile(bookJsonPath, 'utf-8'));
 				if (bookJson.title) {
 					await log(`Translating book title: "${bookJson.title}"`);
-					const translated = (await translateSingle(bookJson.title, bookLang, targetLocale, false, glossaryText, signal)).replace(/\.$/, '');
+					const translated = (await translateSingle(bookJson.title, bookLang, targetLocale, false, glossary, signal)).replace(/\.$/, '');
 					await fs.mkdir(path.dirname(titleCachePath), { recursive: true });
 					await fs.writeFile(titleCachePath, translated, 'utf-8');
 					if (bookJsonHash) await saveHash(bookId, targetLocale, '_title.txt', bookJsonHash);
@@ -632,6 +649,11 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 			const failedThisRound: string[] = [];
 
 			for (const filePath of pending) {
+				if (await readAuthorPage(bookRoot, filePath, targetLocale)) {
+					skippedCount++;
+					await log(`[${completedCount + skippedCount}/${filePaths.length}] ${filePath} (author translation)`);
+					continue;
+				}
 				// Look up git hash for this file
 				const gitPath = bookRootRelative ? path.join(bookRootRelative, filePath) : filePath;
 				const currentHash = gitHashes.get(gitPath) || gitHashes.get(filePath);
@@ -654,7 +676,7 @@ export async function preTranslateBook(bookId: string, targetLocale: 'ko' | 'en'
 						previous = JSON.parse(await fs.readFile(paragraphCachePath, 'utf-8'));
 					} catch { /* first translation of this page */ }
 
-					const result = await translateMarkdownContent(markdown, bookLang, targetLocale, glossaryText, signal, previous);
+					const result = await translateMarkdownContent(markdown, bookLang, targetLocale, glossary, signal, previous);
 
 					await fs.mkdir(path.dirname(cachePath), { recursive: true });
 					await fs.writeFile(cachePath, result.markdown, 'utf-8');
@@ -728,6 +750,7 @@ async function bookNeedsTranslation(bookId: string, targetLocale: 'ko' | 'en'): 
 	const bookRoot = await getBookRoot(bookId);
 	const bookRootRelative = path.relative(path.join(BOOKS_DIR, bookId), bookRoot);
 	for (const filePath of getFilePaths(await parseSummary(bookId))) {
+		if (await readAuthorPage(bookRoot, filePath, targetLocale)) continue;
 		const gitPath = bookRootRelative ? path.join(bookRootRelative, filePath) : filePath;
 		const currentHash = gitHashes.get(gitPath) || gitHashes.get(filePath);
 		if (await pageNeedsTranslation(bookId, targetLocale, filePath, currentHash)) return true;

@@ -1,0 +1,3 @@
+[submodule "chaek-org-translation-glossary"]
+	path = chaek-org-translation-glossary
+	url = https://github.com/chaek-union/chaek-org-translation-glossary.git

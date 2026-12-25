@@ -60,6 +60,7 @@ export const load: PageServerLoad = async ({ params, cookies, locals }) => {
 
     let htmlContent = "";
     let isTranslated = false;
+    let authorTranslated = false;
 
     try {
         // Read the markdown file
@@ -76,6 +77,7 @@ export const load: PageServerLoad = async ({ params, cookies, locals }) => {
             ]);
             markdown = translated.markdown;
             isTranslated = translated.translated;
+            authorTranslated = !!translated.author;
             navigation = translatedNav;
             book.name = translatedTitle;
         }
@@ -184,5 +186,6 @@ export const load: PageServerLoad = async ({ params, cookies, locals }) => {
         navigation,
         currentPath: pagePath,
         isTranslated,
+        authorTranslated,
     };
 };

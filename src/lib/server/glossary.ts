@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { loadKoreanTerms, koreanMatcher } from './korean-terms';
 import { getBookRoot, parseSummary, getFilePaths } from './summary-parser';
 
 const GLOSSARY_DIR = path.join(process.cwd(), 'chaek-org-translation-glossary', 'glossary');
@@ -211,6 +212,24 @@ export function buildGlossaryPrompt(entries: GlossaryEntry[], sourceLang: string
 		...lines
 	].join('\n');
 }
+
+export async function translationGlossary(bookId: string, source: string, target: string) {
+	const entries = await loadBookGlossary(bookId);
+	const terms = source === 'en' && target === 'ko' ? await loadKoreanTerms(GLOSSARY_DIR) : new Map();
+	const legacy = !terms.size ? entries : entries.map(entry => ({
+		...entry,
+		en: entry.en.split(';').map(s => s.trim()).filter(s => !terms.has(s.toLowerCase())).join('; ')
+	})).filter(entry => entry.en);
+	const prompt = buildGlossaryPrompt(legacy, source, target);
+	return {
+		prompt,
+		count: legacy.length + terms.size,
+		match: koreanMatcher(terms, legacy.flatMap(entry => entry.en.split('; '))),
+		cacheKey: terms.size ? prompt + JSON.stringify([...terms].sort()) : prompt
+	};
+}
+
+export type TranslationGlossary = Awaited<ReturnType<typeof translationGlossary>>;
 
 /**
  * Invalidate cached glossary categories for a book.
